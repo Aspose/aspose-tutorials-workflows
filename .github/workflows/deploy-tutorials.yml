@@ -2,13 +2,9 @@ name: Deploy Tutorials Site
 
 # Second half of deploy-product.yml. A product's content repo builds the site
 # on a GitHub-hosted runner and dispatches the `deploy-tutorials` event with
-# the run that holds the finished site as an artifact. This workflow downloads
-# it and syncs it to storage and purges the CDN, on a runner inside the hosting
-# network (the storage endpoints reject signed requests from outside it).
-#
-# Which runner: the repository variable DEPLOY_RUNNER_LABELS, a JSON value.
-# Default ["self-hosted","ceph-deploy"]; set it to "ubuntu-latest" to deploy
-# from GitHub-hosted runners again, without editing this file.
+# the run that holds the finished site as an artifact. The publishing itself
+# (storage sync and CDN purge, on a runner inside the hosting network) is in
+# deploy-site.yml.
 #
 # Only repository_dispatch triggers this workflow, so nothing from a fork or
 # pull request can reach the self-hosted runner.
@@ -21,77 +17,12 @@ run-name: "Deploy ${{ github.event.client_payload.environment }} / ${{ github.ev
 
 jobs:
   deploy:
-    runs-on: ${{ fromJSON(vars.DEPLOY_RUNNER_LABELS || '["self-hosted","ceph-deploy"]') }}
-    env:
-      SOURCE_REPO: ${{ github.event.client_payload.repository }}
-      SOURCE_RUN_ID: ${{ github.event.client_payload.run_id }}
-      ARTIFACT: ${{ github.event.client_payload.artifact }}
-      PRODUCT: ${{ github.event.client_payload.product }}
-      ENVIRONMENT: ${{ github.event.client_payload.environment }}
-    steps:
-      - name: Check the request
-        run: |
-          [[ "$SOURCE_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "::error::bad repository"; exit 1; }
-          [[ "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::bad run id"; exit 1; }
-          [[ "$PRODUCT" =~ ^[a-z0-9-]+$ ]] || { echo "::error::bad product"; exit 1; }
-          [[ "$ARTIFACT" == "tutorials-$PRODUCT-$ENVIRONMENT" ]] || { echo "::error::bad artifact name"; exit 1; }
-          case "$ENVIRONMENT" in production|staging) ;; *) echo "::error::bad environment"; exit 1 ;; esac
-
-      - name: Download site
-        uses: actions/download-artifact@v4
-        with:
-          name: ${{ env.ARTIFACT }}
-          repository: ${{ env.SOURCE_REPO }}
-          run-id: ${{ env.SOURCE_RUN_ID }}
-          github-token: ${{ secrets.REPO_TOKEN }}
-
-      - name: Unpack site
-        run: |
-          rm -rf public && mkdir public
-          tar -xf site.tar -C public
-
-      - name: Sync to Ceph S3
-        run: |
-          if [ "$ENVIRONMENT" = "production" ]; then
-            export AWS_ACCESS_KEY_ID="$CEPH_S3_LIVE_ACCESS_KEY"
-            export AWS_SECRET_ACCESS_KEY="$CEPH_S3_LIVE_SECRET_KEY"
-            export AWS_ENDPOINT_URL="https://s3-admin.dynabic.com"
-            ENDPOINT="https://s3.dynabic.com"
-            BUCKET="tutorials-aspose-com"
-          else
-            export AWS_ACCESS_KEY_ID="$CEPH_S3_QA_ACCESS_KEY"
-            export AWS_SECRET_ACCESS_KEY="$CEPH_S3_QA_SECRET_KEY"
-            export AWS_ENDPOINT_URL="https://s3-admin-qa.dynabic.com"
-            ENDPOINT="https://s3-qa.dynabic.com"
-            BUCKET="qa-tutorials-aspose-com"
-          fi
-          aws s3 sync ./public/ "s3://$BUCKET/$PRODUCT/" \
-            --endpoint-url "$ENDPOINT" \
-            --acl public-read \
-            --delete
-        env:
-          AWS_DEFAULT_REGION: us-east-1
-          CEPH_S3_LIVE_ACCESS_KEY: ${{ secrets.CEPH_S3_LIVE_ACCESS_KEY }}
-          CEPH_S3_LIVE_SECRET_KEY: ${{ secrets.CEPH_S3_LIVE_SECRET_KEY }}
-          CEPH_S3_QA_ACCESS_KEY: ${{ secrets.CEPH_S3_QA_ACCESS_KEY }}
-          CEPH_S3_QA_SECRET_KEY: ${{ secrets.CEPH_S3_QA_SECRET_KEY }}
-
-      - name: Purge BunnyCDN Cache
-        env:
-          BUNNY_API_KEY: ${{ secrets.BUNNY_API_KEY }}
-        run: |
-          if [ "$ENVIRONMENT" = "production" ]; then
-            PURGE_URL="https://tutorials.aspose.com/$PRODUCT"
-          else
-            PURGE_URL="https://qa-tutorials.aspose.com/$PRODUCT"
-          fi
-          code=$(curl -sS -o purge.out -w '%{http_code}' -G \
-            -H "X-Api-Key: $BUNNY_API_KEY" \
-            --data-urlencode "url=$PURGE_URL" \
-            "https://api.dynabic.com/bn/purge?async=true")
-          cat purge.out; echo
-          case "$code" in 2*) ;; *) echo "BunnyCDN purge failed: HTTP $code"; exit 1 ;; esac
-
-      - name: Clean up
-        if: always()
-        run: rm -rf public site.tar purge.out
+    uses: ./.github/workflows/deploy-site.yml
+    with:
+      environment: ${{ github.event.client_payload.environment }}
+      path: ${{ github.event.client_payload.product }}
+      delete: true
+      artifact: ${{ github.event.client_payload.artifact }}
+      source_repository: ${{ github.event.client_payload.repository }}
+      source_run_id: ${{ github.event.client_payload.run_id }}
+    secrets: inherit
