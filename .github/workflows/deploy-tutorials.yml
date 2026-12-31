@@ -12,17 +12,34 @@ name: Deploy Tutorials Site
 on:
   repository_dispatch:
     types: [deploy-tutorials]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "production or staging"
+        required: true
+      product:
+        description: "Product folder, e.g. tex"
+        required: true
+      artifact:
+        description: "Artifact name, e.g. tutorials-tex-staging"
+        required: true
+      repository:
+        description: "Repository that built the site"
+        required: true
+      run_id:
+        description: "Run that built the site"
+        required: true
 
-run-name: "Deploy ${{ github.event.client_payload.environment }} / ${{ github.event.client_payload.product }} (${{ github.event.client_payload.repository }})"
+run-name: "Deploy ${{ github.event.client_payload.environment || inputs.environment }} / ${{ github.event.client_payload.product || inputs.product }} (${{ github.event.client_payload.repository || inputs.repository }})"
 
 jobs:
   deploy:
     uses: ./.github/workflows/deploy-site.yml
     with:
-      environment: ${{ github.event.client_payload.environment }}
-      path: ${{ github.event.client_payload.product }}
+      environment: ${{ github.event.client_payload.environment || inputs.environment }}
+      path: ${{ github.event.client_payload.product || inputs.product }}
       delete: true
-      artifact: ${{ github.event.client_payload.artifact }}
-      source_repository: ${{ github.event.client_payload.repository }}
-      source_run_id: ${{ github.event.client_payload.run_id }}
+      artifact: ${{ github.event.client_payload.artifact || inputs.artifact }}
+      source_repository: ${{ github.event.client_payload.repository || inputs.repository }}
+      source_run_id: ${{ github.event.client_payload.run_id || inputs.run_id }}
     secrets: inherit
