@@ -130,6 +130,29 @@ jobs:
           CEPH_S3_QA_ACCESS_KEY: ${{ secrets.CEPH_S3_QA_ACCESS_KEY }}
           CEPH_S3_QA_SECRET_KEY: ${{ secrets.CEPH_S3_QA_SECRET_KEY }}
 
+      - name: Explain a failed sync
+        if: failure()
+        run: |
+          # The AWS CLI hides the cause of a storage error behind "argument of type 'NoneType'
+          # is not iterable". Upload one small file with debug output and print the error lines.
+          if [ "$ENVIRONMENT" = "production" ]; then
+            export AWS_ACCESS_KEY_ID="$CEPH_S3_LIVE_ACCESS_KEY"
+            export AWS_SECRET_ACCESS_KEY="$CEPH_S3_LIVE_SECRET_KEY"
+          else
+            export AWS_ACCESS_KEY_ID="$CEPH_S3_QA_ACCESS_KEY"
+            export AWS_SECRET_ACCESS_KEY="$CEPH_S3_QA_SECRET_KEY"
+          fi
+          FILE=$(find public -type f -size -200k | head -1)
+          echo "probe file: $FILE"
+          aws s3 cp "$FILE" "s3://$BUCKET/${SITE_PATH:+$SITE_PATH/}.sync-probe" --endpoint-url "$ENDPOINT" --acl public-read --debug 2>&1 \
+            | grep -E "status_code|<Code>|<Message>|AccessDenied|Error|Exception" | head -15 || true
+        env:
+          AWS_DEFAULT_REGION: us-east-1
+          CEPH_S3_LIVE_ACCESS_KEY: ${{ secrets.CEPH_S3_LIVE_ACCESS_KEY }}
+          CEPH_S3_LIVE_SECRET_KEY: ${{ secrets.CEPH_S3_LIVE_SECRET_KEY }}
+          CEPH_S3_QA_ACCESS_KEY: ${{ secrets.CEPH_S3_QA_ACCESS_KEY }}
+          CEPH_S3_QA_SECRET_KEY: ${{ secrets.CEPH_S3_QA_SECRET_KEY }}
+
       - name: Purge BunnyCDN Cache
         env:
           BUNNY_API_KEY: ${{ secrets.BUNNY_API_KEY }}
