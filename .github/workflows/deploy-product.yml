@@ -8,6 +8,14 @@ name: Deploy Product Tutorials
 # into Aspose/tutorials.aspose.com (andstor/copycat-action) that used to feed
 # them -- content is combined with the site's config/theme only in this
 # ephemeral run, never committed anywhere.
+#
+# Build and deploy are split: this workflow only builds (on a GitHub-hosted
+# runner, in the caller's repo) and hands the finished site to deploy-tutorials.yml
+# in this repo, which syncs it to storage from a runner inside the hosting
+# network. The storage endpoints reject signed requests from outside that
+# network, and the caller repos have no runner there. The S3 and CDN secrets
+# below are therefore no longer used by callers; they stay declared (optional)
+# so existing callers that still pass them keep working.
 
 on:
   workflow_call:
@@ -24,15 +32,15 @@ on:
       REPO_TOKEN:
         required: true
       CEPH_S3_LIVE_ACCESS_KEY:
-        required: true
+        required: false
       CEPH_S3_LIVE_SECRET_KEY:
-        required: true
+        required: false
       CEPH_S3_QA_ACCESS_KEY:
-        required: true
+        required: false
       CEPH_S3_QA_SECRET_KEY:
-        required: true
+        required: false
       BUNNY_API_KEY:
-        required: true
+        required: false
 
 jobs:
   deploy:
@@ -135,35 +143,29 @@ jobs:
             -b "${{ steps.envcfg.outputs.base_url }}" ${{ steps.envcfg.outputs.hugo_extra_flags }} \
             --cleanDestinationDir --minify
 
-      - name: Sync to Ceph S3
-        run: |
-          if [ "${{ inputs.environment }}" = "production" ]; then
-            export AWS_ACCESS_KEY_ID="$CEPH_S3_LIVE_ACCESS_KEY"
-            export AWS_SECRET_ACCESS_KEY="$CEPH_S3_LIVE_SECRET_KEY"
-            export AWS_ENDPOINT_URL="https://s3-admin.dynabic.com"
-            ENDPOINT="https://s3.dynabic.com"
-            BUCKET="tutorials-aspose-com"
-          else
-            export AWS_ACCESS_KEY_ID="$CEPH_S3_QA_ACCESS_KEY"
-            export AWS_SECRET_ACCESS_KEY="$CEPH_S3_QA_SECRET_KEY"
-            export AWS_ENDPOINT_URL="https://s3-admin-qa.dynabic.com"
-            ENDPOINT="https://s3-qa.dynabic.com"
-            BUCKET="qa-tutorials-aspose-com"
-          fi
-          aws s3 sync ./public/ "s3://$BUCKET/${{ inputs.product }}/" \
-            --endpoint-url "$ENDPOINT" \
-            --acl public-read \
-            --delete
-        env:
-          AWS_DEFAULT_REGION: us-east-1
-          CEPH_S3_LIVE_ACCESS_KEY: ${{ secrets.CEPH_S3_LIVE_ACCESS_KEY }}
-          CEPH_S3_LIVE_SECRET_KEY: ${{ secrets.CEPH_S3_LIVE_SECRET_KEY }}
-          CEPH_S3_QA_ACCESS_KEY: ${{ secrets.CEPH_S3_QA_ACCESS_KEY }}
-          CEPH_S3_QA_SECRET_KEY: ${{ secrets.CEPH_S3_QA_SECRET_KEY }}
+      - name: Pack site
+        run: tar -cf site.tar -C public .
 
-      - name: Purge BunnyCDN Cache
+      - name: Upload site
+        uses: actions/upload-artifact@v4
+        with:
+          name: tutorials-${{ inputs.product }}-${{ inputs.environment }}
+          path: site.tar
+          retention-days: 1
+          compression-level: 0
+
+      - name: Hand over to the deploy runner
+        env:
+          GH_TOKEN: ${{ secrets.REPO_TOKEN }}
+          SOURCE_REPO: ${{ github.repository }}
+          SOURCE_RUN_ID: ${{ github.run_id }}
+          PRODUCT: ${{ inputs.product }}
+          ENVIRONMENT: ${{ inputs.environment }}
         run: |
-          curl -siG \
-            -H "X-Api-Key: ${{ secrets.BUNNY_API_KEY }}" \
-            --data-urlencode "url=${{ steps.envcfg.outputs.purge_url }}" \
-            "https://api.dynabic.com/bn/purge?async=true"
+          gh api repos/Aspose/aspose-tutorials-workflows/dispatches \
+            -f event_type=deploy-tutorials \
+            -f "client_payload[repository]=$SOURCE_REPO" \
+            -f "client_payload[run_id]=$SOURCE_RUN_ID" \
+            -f "client_payload[artifact]=tutorials-$PRODUCT-$ENVIRONMENT" \
+            -f "client_payload[product]=$PRODUCT" \
+            -f "client_payload[environment]=$ENVIRONMENT"

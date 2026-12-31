@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
     steps:
     - name: Checkout site repo
@@ -52,6 +52,30 @@ jobs:
         include: "_index.md"
     - name: Build omr
       run: hugo --config "configs/omr.toml" -c "content/omr" --environment staging -b "https://qa-tutorials.aspose.com/omr/" --cleanDestinationDir --minify
+    - name: Pack site
+      run: tar -cf site.tar -C public .
+    - name: Upload site
+      uses: actions/upload-artifact@v4
+      with:
+        name: site-staging-omr
+        path: site.tar
+        retention-days: 1
+        compression-level: 0
+
+  # Runs on a runner inside the hosting network (storage rejects signed requests from
+  # outside it). Change it with the repository variable DEPLOY_RUNNER_LABELS (JSON).
+  deploy:
+    needs: build
+    runs-on: ${{ fromJSON(vars.DEPLOY_RUNNER_LABELS || '["self-hosted","ceph-deploy"]') }}
+    steps:
+    - name: Download site
+      uses: actions/download-artifact@v4
+      with:
+        name: site-staging-omr
+    - name: Unpack site
+      run: |
+        rm -rf public && mkdir public
+        tar -xf site.tar -C public
     - name: Sync to Ceph S3
       run: |
         aws s3 sync ./public/ s3://qa-tutorials-aspose-com/omr/ \
