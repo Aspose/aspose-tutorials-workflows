@@ -1,0 +1,148 @@
+name: Deploy Site (reusable)
+
+# The one place that publishes a built tutorials site: download the site
+# artifact, sync it to storage, purge the CDN. Called by deploy-tutorials.yml
+# (sites built in a product's content repo) and by the per-product workflows in
+# this repo (sites built in the same run).
+#
+# It runs on a runner inside the hosting network, because the storage endpoints
+# reject signed requests from outside it. Which runner: the repository variable
+# DEPLOY_RUNNER_LABELS, a JSON value. Default ["self-hosted","ceph-deploy"]; set
+# it to "ubuntu-latest" to deploy from GitHub-hosted runners again.
+#
+# Storage and CDN settings for each environment are in "Resolve environment
+# settings" below -- change them there, nowhere else.
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: "'production' or 'staging'"
+        required: true
+        type: string
+      path:
+        description: "Folder in the bucket, e.g. 'svg'. Empty publishes to the bucket root."
+        required: false
+        type: string
+        default: ""
+      delete:
+        description: "Remove files from the folder that are not in the new site. Leave off for the bucket root, which holds every product."
+        required: false
+        type: boolean
+        default: false
+      artifact:
+        description: "Name of the artifact that holds site.tar"
+        required: true
+        type: string
+      source_repository:
+        description: "Repository that built the site. Empty: this repository."
+        required: false
+        type: string
+        default: ""
+      source_run_id:
+        description: "Run that built the site. Empty: the current run."
+        required: false
+        type: string
+        default: ""
+    secrets:
+      REPO_TOKEN:
+        required: false
+      CEPH_S3_LIVE_ACCESS_KEY:
+        required: true
+      CEPH_S3_LIVE_SECRET_KEY:
+        required: true
+      CEPH_S3_QA_ACCESS_KEY:
+        required: true
+      CEPH_S3_QA_SECRET_KEY:
+        required: true
+      BUNNY_API_KEY:
+        required: true
+
+jobs:
+  deploy:
+    runs-on: ${{ fromJSON(vars.DEPLOY_RUNNER_LABELS || '["self-hosted","ceph-deploy"]') }}
+    env:
+      ENVIRONMENT: ${{ inputs.environment }}
+      SITE_PATH: ${{ inputs.path }}
+      DELETE: ${{ inputs.delete }}
+      ARTIFACT: ${{ inputs.artifact }}
+      SOURCE_REPO: ${{ inputs.source_repository || github.repository }}
+      SOURCE_RUN_ID: ${{ inputs.source_run_id || github.run_id }}
+    steps:
+      - name: Check the request
+        run: |
+          [[ "$SOURCE_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "::error::bad repository"; exit 1; }
+          [[ "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::bad run id"; exit 1; }
+          [[ "$SITE_PATH" =~ ^[a-z0-9-]*$ ]] || { echo "::error::bad path"; exit 1; }
+          [[ "$ARTIFACT" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::bad artifact name"; exit 1; }
+          case "$ENVIRONMENT" in production|staging) ;; *) echo "::error::bad environment"; exit 1 ;; esac
+
+      - name: Resolve environment settings
+        run: |
+          if [ "$ENVIRONMENT" = "production" ]; then
+            {
+              echo "BUCKET=tutorials-aspose-com"
+              echo "ENDPOINT=https://s3.dynabic.com"
+              echo "ADMIN_ENDPOINT=https://s3-admin.dynabic.com"
+              echo "SITE_URL=https://tutorials.aspose.com"
+            } >> "$GITHUB_ENV"
+          else
+            {
+              echo "BUCKET=qa-tutorials-aspose-com"
+              echo "ENDPOINT=https://s3-qa.dynabic.com"
+              echo "ADMIN_ENDPOINT=https://s3-admin-qa.dynabic.com"
+              echo "SITE_URL=https://qa-tutorials.aspose.com"
+            } >> "$GITHUB_ENV"
+          fi
+
+      - name: Download site
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT }}
+          repository: ${{ env.SOURCE_REPO }}
+          run-id: ${{ env.SOURCE_RUN_ID }}
+          github-token: ${{ secrets.REPO_TOKEN || github.token }}
+
+      - name: Unpack site
+        run: |
+          rm -rf public && mkdir public
+          tar -xf site.tar -C public
+
+      - name: Sync to Ceph S3
+        run: |
+          if [ "$ENVIRONMENT" = "production" ]; then
+            export AWS_ACCESS_KEY_ID="$CEPH_S3_LIVE_ACCESS_KEY"
+            export AWS_SECRET_ACCESS_KEY="$CEPH_S3_LIVE_SECRET_KEY"
+          else
+            export AWS_ACCESS_KEY_ID="$CEPH_S3_QA_ACCESS_KEY"
+            export AWS_SECRET_ACCESS_KEY="$CEPH_S3_QA_SECRET_KEY"
+          fi
+          export AWS_ENDPOINT_URL="$ADMIN_ENDPOINT"
+          DEST="s3://$BUCKET/"
+          [ -n "$SITE_PATH" ] && DEST="s3://$BUCKET/$SITE_PATH/"
+          FLAGS=(--endpoint-url "$ENDPOINT" --acl public-read)
+          [ "$DELETE" = "true" ] && FLAGS+=(--delete)
+          aws s3 sync ./public/ "$DEST" "${FLAGS[@]}"
+        env:
+          AWS_DEFAULT_REGION: us-east-1
+          CEPH_S3_LIVE_ACCESS_KEY: ${{ secrets.CEPH_S3_LIVE_ACCESS_KEY }}
+          CEPH_S3_LIVE_SECRET_KEY: ${{ secrets.CEPH_S3_LIVE_SECRET_KEY }}
+          CEPH_S3_QA_ACCESS_KEY: ${{ secrets.CEPH_S3_QA_ACCESS_KEY }}
+          CEPH_S3_QA_SECRET_KEY: ${{ secrets.CEPH_S3_QA_SECRET_KEY }}
+
+      - name: Purge BunnyCDN Cache
+        env:
+          BUNNY_API_KEY: ${{ secrets.BUNNY_API_KEY }}
+        run: |
+          PURGE_URL="$SITE_URL"
+          [ -n "$SITE_PATH" ] && PURGE_URL="$SITE_URL/$SITE_PATH"
+          code=$(curl -sS -o purge.out -w '%{http_code}' -G \
+            -H "X-Api-Key: $BUNNY_API_KEY" \
+            --data-urlencode "url=$PURGE_URL" \
+            "https://api.dynabic.com/bn/purge?async=true")
+          cat purge.out; echo
+          case "$code" in 2*) ;; *) echo "BunnyCDN purge failed: HTTP $code"; exit 1 ;; esac
+
+      - name: Clean up
+        if: always()
+        run: rm -rf public site.tar purge.out

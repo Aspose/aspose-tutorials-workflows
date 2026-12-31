@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
     steps:
     - name: Checkout site repo
@@ -52,21 +52,23 @@ jobs:
         include: "_index.md"
     - name: Build font
       run: hugo --config "configs/font.toml" -c "content/font" --environment staging -b "https://qa-tutorials.aspose.com/font/" --cleanDestinationDir --minify
-    - name: Sync to Ceph S3
-      run: |
-        aws s3 sync ./public/ s3://qa-tutorials-aspose-com/font/ \
-          --endpoint-url https://s3-qa.dynabic.com \
-          --acl public-read \
-          --delete
-      env:
-        AWS_ACCESS_KEY_ID: ${{ secrets.CEPH_S3_QA_ACCESS_KEY }}
-        AWS_SECRET_ACCESS_KEY: ${{ secrets.CEPH_S3_QA_SECRET_KEY }}
-        AWS_DEFAULT_REGION: us-east-1
-        AWS_ENDPOINT_URL: https://s3-admin-qa.dynabic.com
+    - name: Pack site
+      run: tar -cf site.tar -C public .
+    - name: Upload site
+      uses: actions/upload-artifact@v4
+      with:
+        name: site-staging-font
+        path: site.tar
+        retention-days: 1
+        compression-level: 0
 
-    - name: Purge BunnyCDN Cache
-      run: |
-         curl -siG \
-          -H "X-Api-Key: ${{ secrets.BUNNY_API_KEY }}" \
-          --data-urlencode "url=https://qa-tutorials.aspose.com/font" \
-          "https://api.dynabic.com/bn/purge?async=true"
+  # Publishing is in deploy-site.yml (runs inside the hosting network).
+  deploy:
+    needs: build
+    uses: ./.github/workflows/deploy-site.yml
+    with:
+      environment: staging
+      path: "font"
+      delete: true
+      artifact: site-staging-font
+    secrets: inherit

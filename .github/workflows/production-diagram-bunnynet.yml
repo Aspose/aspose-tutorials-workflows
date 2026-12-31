@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
     steps:
     - name: Checkout site repo
@@ -34,21 +34,23 @@ jobs:
       run:  npm install -D --save postcss-cli
     - name: Build Diagram
       run: hugo --config "configs/diagram.toml" -c "content/diagram" -b "https://tutorials.aspose.com/diagram/" --cleanDestinationDir --minify
-    - name: Sync to Ceph S3
-      run: |
-        aws s3 sync ./public/ s3://tutorials-aspose-com/diagram/ \
-          --endpoint-url https://s3.dynabic.com \
-          --acl public-read \
-          --delete
-      env:
-        AWS_ACCESS_KEY_ID: ${{ secrets.CEPH_S3_LIVE_ACCESS_KEY }}
-        AWS_SECRET_ACCESS_KEY: ${{ secrets.CEPH_S3_LIVE_SECRET_KEY }}
-        AWS_DEFAULT_REGION: us-east-1
-        AWS_ENDPOINT_URL: https://s3-admin.dynabic.com
+    - name: Pack site
+      run: tar -cf site.tar -C public .
+    - name: Upload site
+      uses: actions/upload-artifact@v4
+      with:
+        name: site-production-diagram
+        path: site.tar
+        retention-days: 1
+        compression-level: 0
 
-    - name: Purge BunnyCDN Cache
-      run: |
-         curl -siG \
-          -H "X-Api-Key: ${{ secrets.BUNNY_API_KEY }}" \
-          --data-urlencode "url=https://tutorials.aspose.com/diagram" \
-          "https://api.dynabic.com/bn/purge?async=true"
+  # Publishing is in deploy-site.yml (runs inside the hosting network).
+  deploy:
+    needs: build
+    uses: ./.github/workflows/deploy-site.yml
+    with:
+      environment: production
+      path: "diagram"
+      delete: true
+      artifact: site-production-diagram
+    secrets: inherit

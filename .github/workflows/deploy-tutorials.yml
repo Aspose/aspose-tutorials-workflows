@@ -1,0 +1,28 @@
+name: Deploy Tutorials Site
+
+# Second half of deploy-product.yml. A product's content repo builds the site
+# on a GitHub-hosted runner and dispatches the `deploy-tutorials` event with
+# the run that holds the finished site as an artifact. The publishing itself
+# (storage sync and CDN purge, on a runner inside the hosting network) is in
+# deploy-site.yml.
+#
+# Only repository_dispatch triggers this workflow, so nothing from a fork or
+# pull request can reach the self-hosted runner.
+
+on:
+  repository_dispatch:
+    types: [deploy-tutorials]
+
+run-name: "Deploy ${{ github.event.client_payload.environment }} / ${{ github.event.client_payload.product }} (${{ github.event.client_payload.repository }})"
+
+jobs:
+  deploy:
+    uses: ./.github/workflows/deploy-site.yml
+    with:
+      environment: ${{ github.event.client_payload.environment }}
+      path: ${{ github.event.client_payload.product }}
+      delete: true
+      artifact: ${{ github.event.client_payload.artifact }}
+      source_repository: ${{ github.event.client_payload.repository }}
+      source_run_id: ${{ github.event.client_payload.run_id }}
+    secrets: inherit
