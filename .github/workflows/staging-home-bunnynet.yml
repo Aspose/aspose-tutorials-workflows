@@ -4,6 +4,15 @@ on:
   repository_dispatch:
     types: [staging-complete-bunnynet]
   workflow_dispatch:
+    inputs:
+      site_ref:
+        description: 'Branch of Aspose/tutorials.aspose.com to build'
+        required: false
+        default: 'main'
+      theme_ref:
+        description: 'Branch of Aspose/tutorials-theme to build with'
+        required: false
+        default: 'beta'
 
 jobs:
   build:
@@ -13,13 +22,14 @@ jobs:
       uses: actions/checkout@main
       with:
           repository: Aspose/tutorials.aspose.com
+          ref: ${{ github.event.inputs.site_ref || 'main' }}
           token: ${{ secrets.REPO_TOKEN }}
           fetch-depth: 0
     - name: Checkout theme repo
       uses: actions/checkout@main
       with:
           repository: Aspose/tutorials-theme
-          ref: beta
+          ref: ${{ github.event.inputs.theme_ref || 'beta' }}
           token: ${{ secrets.REPO_TOKEN }}
           fetch-depth: 0
           path: themes/tutorials-theme
